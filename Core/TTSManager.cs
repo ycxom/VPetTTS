@@ -39,22 +39,24 @@ namespace Vpet.Plugin.CustomTTS.Core
         /// </summary>
         public async Task<byte[]?> GenerateAudioAsync(string text)
         {
+            TTSCoreBase provider = null;
             try
             {
                 if (string.IsNullOrWhiteSpace(text))
                     return null;
 
-                var provider = GetCurrentProvider();
+                provider = GetCurrentProvider();
                 if (provider is null)
                 {
                     LogMessage($"未找到TTS提供商: {_settings.Provider}");
                     return null;
                 }
 
-                LogMessage($"使用 {provider.Name} 生成音频: {text}");
+                LogMessage($"使用 {provider.Name} 生成音频，文本长度: {text.Length}");
                 return await provider.GenerateAudioAsync(text);
             }
-            catch (Exception ex)
+            // Free 的具体错误由调用方展示，避免转换为通用的空音频提示。
+            catch (Exception ex) when (provider is not FreeTTSCore)
             {
                 LogMessage($"生成音频失败: {ex.Message}");
                 return null;

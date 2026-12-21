@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>annotations</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <Compile Include="../Core/Providers/FreeTTSCore.cs;../Core/TTSManager.cs;../Utils/SecureCommunicationTransport.cs;../Utils/FreeServiceHealthCheck.cs" />
+  </ItemGroup>
+</Project>

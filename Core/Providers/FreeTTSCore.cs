@@ -1,5 +1,4 @@
 using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using System.Net.Http;
 
 namespace Vpet.Plugin.CustomTTS.Core.Providers
@@ -107,23 +106,15 @@ namespace Vpet.Plugin.CustomTTS.Core.Providers
             try
             {
                 if (!await EnsureConfigLoadedAsync().ConfigureAwait(false))
-                {
-                    LogMessage("TTS (Free): 配置未加载，TTS功能不可用");
-                    OnAudioGenerationError("Free TTS 配置下载失败，请检查网络连接后再试");
-                    return Array.Empty<byte>();
-                }
+                    throw new InvalidOperationException("Free TTS 配置下载失败，请检查网络连接后再试");
 
-                // 先探一次 /health（结果 120 秒内复用）。服务器下线时这里几百毫秒就返回，
+                // 先探一次 /health。服务器下线时这里几百毫秒就返回，
                 // 而不是让下面那个 30 秒超时的请求把说话动画一起拖住。
                 var (healthy, reason) = await FreeServiceHealthCheck
                     .IsHealthyAsync(_apiUrl, GetProxy(), m => LogMessage($"TTS (Free): {m}"))
                     .ConfigureAwait(false);
                 if (!healthy)
-                {
-                    LogMessage($"TTS (Free): 预检判定服务不可用（{reason}），跳过本次请求");
-                    OnAudioGenerationError($"Free TTS {reason}，已跳过本次语音");
-                    return Array.Empty<byte>();
-                }
+                    throw new InvalidOperationException($"Free TTS {reason}，已跳过本次语音");
 
                 LogMessage($"TTS (Free): 发送请求，文本长度: {text.Length}");
 
@@ -153,10 +144,8 @@ namespace Vpet.Plugin.CustomTTS.Core.Providers
                 if (!AuthenticatedServiceTransport.IsAvailable)
                 {
                     var unavailable = AuthenticatedServiceTransport.StatusMessage;
-                    LogMessage($"TTS (Free): 鉴权通道不可用 - {unavailable}");
                     AuthenticatedServiceTransport.NotifyUnavailableOnce("Free TTS");
-                    OnAudioGenerationError($"Free TTS 不可用：{unavailable}");
-                    return Array.Empty<byte>();
+                    throw new InvalidOperationException($"Free TTS 鉴权通道不可用：{unavailable}");
                 }
 
                 using var response = await AuthenticatedServiceTransport.SendAsync(client, request);
@@ -164,26 +153,12 @@ namespace Vpet.Plugin.CustomTTS.Core.Providers
 
                 LogMessage($"TTS (Free): 响应接收完成，耗时 {elapsed:F2} 秒, 状态: {response.StatusCode}");
 
-                if (!response.IsSuccessStatusCode)
-                {
-                    var errorContent = await response.Content.ReadAsStringAsync();
-                    LogMessage($"TTS (Free): API 错误: {response.StatusCode} - {errorContent}");
-
-                    try
-                    {
-                        var errorObj = JObject.Parse(errorContent);
-                        var errorMessage = errorObj["message"]?.ToString() ?? "未知错误";
-                        OnAudioGenerationError($"Free TTS 服务错误: {errorMessage}");
-                    }
-                    catch
-                    {
-                        OnAudioGenerationError($"Free TTS 服务错误: {response.StatusCode}");
-                    }
-
-                    return Array.Empty<byte>();
-                }
-
+                // 读完整个响应以验证结束帧，错误响应正文也不写入日志。
                 var audioData = await response.Content.ReadAsByteArrayAsync();
+                if (!response.IsSuccessStatusCode)
+                    throw new HttpRequestException($"Free TTS 服务错误 HTTP {(int)response.StatusCode} ({response.StatusCode})", null, response.StatusCode);
+                if (audioData.Length == 0)
+                    throw new InvalidOperationException($"Free TTS 返回空音频 (HTTP {(int)response.StatusCode})");
                 LogMessage($"TTS (Free): 音频生成成功，大小: {audioData.Length} bytes");
 
                 // 真实请求成功是最强的可用性证据，立刻抹掉可能存在的误判。
@@ -192,26 +167,17 @@ namespace Vpet.Plugin.CustomTTS.Core.Providers
                 OnAudioGenerated(audioData);
                 return audioData;
             }
-            catch (TaskCanceledException ex)
-            {
-                LogMessage($"TTS (Free): 请求超时: {ex.Message}");
-                // 回填结论：接下来 120 秒内的请求直接跳过，不必再各等 30 秒。
-                FreeServiceHealthCheck.ReportOutcome(_apiUrl, false, "服务无响应");
-                OnAudioGenerationError("请求超时，请检查网络连接");
-                return Array.Empty<byte>();
-            }
-            catch (HttpRequestException ex)
-            {
-                LogMessage($"TTS (Free): 网络错误: {ex.Message}");
-                FreeServiceHealthCheck.ReportOutcome(_apiUrl, false, "无法连接到服务");
-                OnAudioGenerationError($"网络错误: {ex.Message}");
-                return Array.Empty<byte>();
-            }
             catch (Exception ex)
             {
-                LogMessage($"TTS (Free): 生成音频异常: {ex.Message}");
-                OnAudioGenerationError($"生成音频异常: {ex.Message}");
-                return Array.Empty<byte>();
+                // 协议校验失败、HTTP 错误和空音频均不能证明主机离线。
+                if (ex is TaskCanceledException)
+                    FreeServiceHealthCheck.ReportOutcome(_apiUrl, false, "服务无响应");
+                else if (ex is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError })
+                    FreeServiceHealthCheck.ReportOutcome(_apiUrl, false, "无法连接到服务");
+
+                LogMessage($"TTS (Free): 生成音频失败: {ex.Message}");
+                OnAudioGenerationError(ex.Message);
+                throw;
             }
         }
 

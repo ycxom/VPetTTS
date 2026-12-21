@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <!-- 宿主 VPet 已是 .NET 10 自包含。旧宿主加载不了本体，由 RuntimeCheck 弹窗提示更新游戏。 -->
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -19,6 +19,7 @@
     <None Include="1102_VPetTTS\**" CopyToOutputDirectory="PreserveNewest" />
     <!-- 旧版游戏本体检测是独立的 net8 程序集，不编进本体 -->
     <Compile Remove="RuntimeCheck\**" />
+    <Compile Remove="Tests\**" />
     <None Remove="RuntimeCheck\**" />
   </ItemGroup>
 

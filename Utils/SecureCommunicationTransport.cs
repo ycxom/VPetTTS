@@ -165,9 +165,23 @@ namespace Vpet.Plugin.CustomTTS.Utils
             ProtectedRequestLease lease,
             CancellationToken cancellationToken)
         {
-            if (!response.Headers.TryGetValues(HeaderTransport, out var versions) ||
-                !versions.Contains(TransportVersion, StringComparer.Ordinal))
-                throw new HttpRequestException("The authentication service returned an unauthenticated response.");
+            var hasVersion = response.Headers.TryGetValues(HeaderTransport, out var versions);
+            if (!hasVersion || !versions.Contains(TransportVersion, StringComparer.Ordinal))
+            {
+                // 不记录原始响应头、正文或带参数的请求地址。
+                var host = response.RequestMessage?.RequestUri is { IsAbsoluteUri: true } uri ? uri.IdnHost : "unknown";
+                var type = response.Content.Headers.ContentType?.MediaType switch
+                {
+                    "text/html" => "text/html",
+                    "application/json" => "application/json",
+                    "text/plain" => "text/plain",
+                    null => "missing",
+                    _ => "other"
+                };
+                throw new HttpRequestException(
+                    $"The authentication service returned an unauthenticated response. (host={host}, HTTP {(int)response.StatusCode}, type={type}, {HeaderTransport}={(hasVersion ? "mismatch" : "missing")}, expected={TransportVersion})",
+                    null, response.StatusCode);
+            }
             if (!response.Headers.TryGetValues(HeaderResponseNonce, out var nonceValues))
                 throw new HttpRequestException("The authentication service response is missing its nonce.");
 
@@ -254,15 +268,21 @@ namespace Vpet.Plugin.CustomTTS.Utils
             }
         }
 
+        // 已声明长度时必须合并短读，保证实际帧数与 Content-Length 一致。
+        internal static ValueTask<int> ReadRequestChunkAsync(Stream stream, Memory<byte> buffer, bool knownLength, CancellationToken token)
+            => knownLength ? stream.ReadAtLeastAsync(buffer, buffer.Length, false, token) : stream.ReadAsync(buffer, token);
+
         private sealed class ChunkedAeadHttpContent : HttpContent
         {
             private readonly HttpContent _source;
+            private readonly long? _sourceLength;
             private readonly ProtectedRequestLease _lease;
             private int _serialized;
 
             internal ChunkedAeadHttpContent(HttpContent source, ProtectedRequestLease lease)
             {
                 _source = source;
+                _sourceLength = source is null ? 0 : source.Headers.ContentLength;
                 _lease = lease;
             }
 
@@ -286,9 +306,8 @@ namespace Vpet.Plugin.CustomTTS.Utils
                             .ConfigureAwait(false);
                         while (true)
                         {
-                            var read = await sourceStream.ReadAsync(
-                                plaintext.AsMemory(0, ChunkPlaintextBytes), cancellationToken)
-                                .ConfigureAwait(false);
+                            var read = await ReadRequestChunkAsync(sourceStream, plaintext.AsMemory(0, ChunkPlaintextBytes),
+                                _sourceLength.HasValue, cancellationToken).ConfigureAwait(false);
                             if (read == 0)
                                 break;
                             var written = NativeMethods.EncryptRequestChunk(
@@ -324,7 +343,13 @@ namespace Vpet.Plugin.CustomTTS.Utils
             protected override bool TryComputeLength(out long length)
             {
                 length = 0;
-                return false;
+                if (_sourceLength is not long bytes) return false;
+                // 每个数据帧及最后一个空结束帧都包含帧头和认证标签。
+                var frames = bytes / ChunkPlaintextBytes + (bytes % ChunkPlaintextBytes == 0 ? 1 : 2);
+                var overhead = frames * (ChunkHeaderBytes + ChunkTagBytes);
+                if (bytes > long.MaxValue - overhead) return false;
+                length = bytes + overhead;
+                return true;
             }
 
             protected override void Dispose(bool disposing)
